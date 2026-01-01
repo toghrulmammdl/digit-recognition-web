@@ -1,0 +1,161 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Digit Predictor</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 760px; margin: 32px auto; padding: 0 16px; }
+    .wrap { display: flex; gap: 20px; align-items: flex-start; }
+    canvas { border: 1px solid #333; background: #000; cursor: crosshair; }
+    .side { min-width: 220px; }
+    .pred { font-size: 64px; font-weight: 700; margin: 0; line-height: 1; }
+    .meta { color: #444; margin-top: 8px; }
+    button { padding: 10px 14px; margin-top: 10px; }
+    .previewBox { margin-top: 14px; }
+    .label { font-size: 13px; color: #555; margin: 6px 0; }
+  </style>
+</head>
+<body>
+  <h2>Digit Predictor</h2>
+
+  <div class="wrap">
+    <div>
+      <canvas id="c" width="280" height="280"></canvas><br/>
+      <button id="clear">Clear</button>
+    </div>
+
+    <div class="side">
+      <p class="pred" id="pred">-</p>
+      <div class="meta">Confidence: <span id="conf">-</span></div>
+
+      <div class="previewBox">
+        <div class="label">28×28 preview</div>
+        <canvas id="preview" width="140" height="140"></canvas>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const API = "http://127.0.0.1:8000";
+
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+
+  const preview = document.getElementById("preview");
+  const pctx = preview.getContext("2d");
+
+  function clearCanvas(){
+    ctx.fillStyle = "black";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  function clearPreview(){
+    pctx.fillStyle = "black";
+    pctx.fillRect(0, 0, preview.width, preview.height);
+  }
+
+  clearCanvas();
+  clearPreview();
+
+  ctx.lineWidth = 18;
+  ctx.lineCap = "round";
+  ctx.strokeStyle = "white";
+
+  let drawing = false;
+  let lastX = 0, lastY = 0;
+
+  canvas.addEventListener("mousedown", (e) => {
+    drawing = true;
+    const r = canvas.getBoundingClientRect();
+    lastX = e.clientX - r.left;
+    lastY = e.clientY - r.top;
+  });
+
+  canvas.addEventListener("mouseup", () => drawing = false);
+  canvas.addEventListener("mouseleave", () => drawing = false);
+
+  canvas.addEventListener("mousemove", (e) => {
+    if(!drawing) return;
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    const y = e.clientY - r.top;
+
+    ctx.beginPath();
+    ctx.moveTo(lastX, lastY);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+
+    lastX = x; lastY = y;
+    schedulePredict();
+  });
+
+  document.getElementById("clear").addEventListener("click", () => {
+    clearCanvas();
+    clearPreview();
+    setUI("-", "-");
+  });
+
+  function setUI(pred, conf){
+    document.getElementById("pred").textContent = pred;
+    document.getElementById("conf").textContent = conf;
+  }
+
+  function canvasTo28x28(){
+    const off = document.createElement("canvas");
+    off.width = 28; off.height = 28;
+    const octx = off.getContext("2d");
+    octx.drawImage(canvas, 0, 0, 28, 28);
+
+    const img = octx.getImageData(0, 0, 28, 28).data;
+    const pixels = new Array(28 * 28);
+    for(let i = 0; i < 28*28; i++){
+      pixels[i] = img[i*4] / 255.0;
+    }
+    return { pixels, off };
+  }
+
+  function renderPreview(off28){
+    pctx.imageSmoothingEnabled = false; 
+    pctx.drawImage(off28, 0, 0, preview.width, preview.height);
+  }
+
+  let timer = null;
+  function schedulePredict(){
+    if(timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      predictNow();
+    }, 200);
+  }
+
+  async function predictNow(){
+    const { pixels, off } = canvasTo28x28();
+    renderPreview(off);
+
+    const sum = pixels.reduce((a,b)=>a+b,0);
+    if(sum < 5){
+      setUI("-", "-");
+      return;
+    }
+
+    try{
+      const res = await fetch(`${API}/predict`, {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ pixels })
+      });
+
+      if(!res.ok){
+        setUI("ERR", "-");
+        return;
+      }
+
+      const data = await res.json();
+      setUI(String(data.prediction), (data.confidence * 100).toFixed(1) + "%");
+    }catch{
+      setUI("ERR", "-");
+    }
+  }
+</script>
+</body>
+</html>
